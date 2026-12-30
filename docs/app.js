@@ -259,9 +259,10 @@ function command(text, loose) {
 }
 // hands-free: one-word commands count only when they are the whole phrase, so lyrics rarely trigger them
 function bare(w) {
-  if (playing && /^((please|ok|okay|hey) )?(stop|pause)( (it|now|please|playing))?$/.test(w)) return ['Stopped. Say “play” to carry on', pausePlay, true];
+  const busy = playing || wanted || (ready && loaded && !onFile && P.getPlayerState && P.getPlayerState() === 3); // 3 = still loading
+  if (busy && /^((please|ok|okay|hey) )?(stop|pause)( (it|now|please|playing))?$/.test(w)) return ['Stopped. Say “play” to carry on', pausePlay, true];
   if (playing && /^(next|skip)$/.test(w)) return ['Next song', () => skip(1), true];
-  if (!playing && /^(play|resume|continue)$/.test(w)) return ['Playing your music', playMusic, true];
+  if (!busy && /^(play|resume|continue)$/.test(w)) return ['Playing your music', playMusic, true];
   return null;
 }
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
