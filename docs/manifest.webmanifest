@@ -1,0 +1,1 @@
+{"name":"SayPlay","short_name":"SayPlay","description":"Say “Play music” and your playlist plays.","start_url":"./","scope":"./","display":"standalone","background_color":"#fffaf0","theme_color":"#ffc629","icons":[{"src":"icon.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}]}

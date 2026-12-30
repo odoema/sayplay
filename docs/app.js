@@ -1,0 +1,353 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const KEY = 'sayplay';
+let S = { items: [], cur: null, vol: 80, shuffle: false, hands: false, lang: 'en-KE' };
+try { Object.assign(S, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { $('msg').textContent = 'Could not save your playlist on this laptop.'; } };
+const say = t => { $('say').textContent = t; };
+
+/* ---------- links ---------- */
+function parseLink(s) {
+  let u; try { u = new URL(/^https?:/i.test(s) ? s : 'https://' + s); } catch { return null; }
+  const h = u.hostname.replace(/^(www|m|music)\./, '');
+  if (!['youtube.com', 'youtu.be', 'youtube-nocookie.com'].includes(h)) return null;
+  const p = u.pathname.split('/').filter(Boolean);
+  if (h !== 'youtu.be' && p[0] === 'playlist') {
+    const l = u.searchParams.get('list'); return l && /^[\w-]+$/.test(l) ? { kind: 'list', ref: l } : null;
+  }
+  const v = h === 'youtu.be' ? p[0] : ['shorts', 'live', 'embed', 'v'].includes(p[0]) ? p[1] : u.searchParams.get('v');
+  return /^[\w-]{11}$/.test(v || '') ? { kind: 'video', ref: v } : null;
+}
+const urlOf = i => i.kind === 'list' ? 'https://www.youtube.com/playlist?list=' + i.ref : 'https://www.youtube.com/watch?v=' + i.ref;
+async function fetchTitle(it) {
+  if (it.kind === 'file') return;
+  const ref = it.ref;
+  try {
+    const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent(urlOf(it)));
+    if (!r.ok) return;
+    const d = await r.json();
+    if (it.ref === ref && d.title) { it.title = d.title; save(); render(); }
+  } catch {} // the title is filled in when the song first plays
+}
+function addLinks() {
+  const words = $('links').value.split(/[\s,]+/).filter(Boolean); let n = 0, dup = 0; const bad = [];
+  for (const w of words) {
+    const p = parseLink(w);
+    if (!p) { bad.push(w); continue; }
+    if (S.items.some(i => i.ref === p.ref)) { dup++; continue; }
+    const it = { id: newId(), ...p, title: '' };
+    S.items.push(it); n++; fetchTitle(it);
+  }
+  $('links').value = bad.join('\n');
+  $('msg').textContent = !words.length ? 'Paste a YouTube link first.' :
+    [n && `Added ${n}.`, dup && `${dup} already in your playlist.`, bad.length && `${bad.length} not recognised as a YouTube link.`].filter(Boolean).join(' ');
+  save(); render();
+}
+
+/* ---------- music files kept on this device ---------- */
+const db = new Promise((ok, no) => {
+  const q = indexedDB.open('sayplay', 1);
+  q.onupgradeneeded = () => q.result.createObjectStore('files');
+  q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error);
+});
+db.catch(() => {});
+const store = async (mode, fn) => {
+  const t = (await db).transaction('files', mode), q = fn(t.objectStore('files'));
+  return new Promise((ok, no) => { t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(t.error); });
+};
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+async function keepFile(f) {
+  if (!/^audio\//.test(f.type) && !/\.(mp3|m4a|aac|wav|ogg|opus|flac)$/i.test(f.name)) throw new Error('type');
+  const id = 'f' + newId();
+  await store('readwrite', o => o.put(f, id));
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+  return id;
+}
+const dropFile = id => id && store('readwrite', o => o.delete(id)).catch(() => {});
+const whyNot = e => e.message === 'type' ? 'not a music file' : e.name === 'QuotaExceededError' ? 'this device is full' : 'could not be saved';
+async function addFiles(files) {
+  let n = 0; const bad = [];
+  for (const f of files) {
+    try { const file = await keepFile(f); S.items.push({ id: newId(), kind: 'file', ref: file, file, title: f.name.replace(/\.[^.]+$/, '') }); n++; }
+    catch (e) { bad.push(`${f.name}: ${whyNot(e)}.`); }
+  }
+  $('msg').textContent = [n && `Added ${n} from this device. They play with or without internet.`, ...bad].filter(Boolean).join(' ');
+  save(); render();
+}
+async function attach(it, f) { // an offline copy for a YouTube link
+  try { const id = await keepFile(f), old = it.file; it.file = id; dropFile(old); $('msg').textContent = `“${nameOf(it)}” will play from your file when the internet is off.`; save(); render(); }
+  catch (e) { $('msg').textContent = `${f.name}: ${whyNot(e)}.`; }
+}
+let chosen = null;
+function choose(fn, many) { chosen = fn; $('file').multiple = many; $('file').value = ''; $('file').click(); }
+
+/* ---------- list ---------- */
+let editing = null;
+function el(tag, cls, text, fn, label) {
+  const e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text;
+  if (fn) e.onclick = fn; if (label) { e.title = label; e.setAttribute('aria-label', label); } return e;
+}
+const nameOf = i => i.title || i.kind === 'file' && 'My music' || (i.kind === 'list' ? 'YouTube playlist' : 'YouTube song') + ' ' + i.ref.slice(0, 11);
+function move(i, d) { const j = i + d; if (j < 0 || j >= S.items.length) return; [S.items[i], S.items[j]] = [S.items[j], S.items[i]]; save(); render(); }
+function render() {
+  $('count').textContent = S.items.length ? `Your playlist (${S.items.length})` : 'Your playlist is empty';
+  $('list').replaceChildren(...S.items.map((it, i) => {
+    const li = el('li', (it.id === S.cur ? 'now ' : '') + (it.bad ? 'bad' : ''));
+    if (editing === it.id) {
+      const inp = el('input'); inp.value = urlOf(it); inp.setAttribute('aria-label', 'New link');
+      const done = () => {
+        const p = parseLink(inp.value.trim());
+        if (!p) { $('msg').textContent = 'That is not a YouTube link.'; return; }
+        if (p.ref !== it.ref) { dropFile(it.file); Object.assign(it, p, { title: '', bad: '', file: '' }); fetchTitle(it); if (S.cur === it.id && loaded) { pausePlay(); loaded = false; } }
+        editing = null; $('msg').textContent = 'Link updated.'; save(); render();
+      };
+      inp.onkeydown = e => { if (e.key === 'Enter') done(); if (e.key === 'Escape') { editing = null; render(); } };
+      li.append(inp, el('button', 'i', 'Save', done)); setTimeout(() => inp.focus()); return li;
+    }
+    const t = el('button', 't', `${i + 1}. ${nameOf(it)}`, () => playItem(it));
+    if (it.bad) t.append(el('small', '', it.bad)); else {
+      const n = [it.kind === 'list' && 'Whole playlist', it.kind === 'file' ? 'On this device' : it.file && 'Has an offline copy', !canPlay(it) && 'Needs internet'].filter(Boolean).join(' · ');
+      if (n) t.append(el('small', '', n));
+    }
+    li.append(t, el('button', 'i', '↑', () => move(i, -1), 'Move up'), el('button', 'i', '↓', () => move(i, 1), 'Move down'),
+      ...(it.kind === 'file' ? [] : [
+        el('button', 'i', 'Offline', () => choose(f => attach(it, f[0]), false), 'Choose a music file you own to play when the internet is off'),
+        el('button', 'i', 'Edit', () => { editing = it.id; render(); }, 'Change link')]),
+      el('button', 'i', '✕', () => {
+        const wasCur = S.cur === it.id;
+        if (wasCur) { pausePlay(); S.cur = null; loaded = false; }
+        S.items.splice(i, 1); save(); render();
+        const gone = setTimeout(() => { dropFile(it.file); $('msg').textContent = ''; }, 10000);
+        $('msg').replaceChildren('Removed. ', el('button', 'b', 'Undo', () => { clearTimeout(gone); S.items.splice(i, 0, it); $('msg').textContent = ''; save(); render(); }));
+      }, 'Remove'));
+    return li;
+  }));
+}
+
+/* ---------- player ---------- */
+let P = null, ready = false, loaded = false, playing = false, wanted = false, fails = 0, ducked = false;
+const A = new Audio(); let onFile = false, blobUrl = ''; // onFile: the sound comes from a saved file, not YouTube
+const online = () => navigator.onLine;
+const canPlay = i => !!i.file || online();
+const curItem = () => S.items.find(i => i.id === S.cur);
+window.onYouTubeIframeAPIReady = () => {
+  P = new YT.Player('yt', {
+    width: '100%', height: '100%', playerVars: { playsinline: 1, rel: 0, origin: location.origin },
+    events: {
+      onReady: () => { ready = true; setVol(); if (wanted) { wanted = false; playMusic(); } },
+      onStateChange: onState, onError: onErr,
+      onAutoplayBlocked: () => say('The browser blocked the sound. Press Play once, then voice will work.')
+    }
+  });
+};
+function loadApi() {
+  const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api';
+  s.onerror = () => { s.remove(); say('Cannot reach YouTube. Check your internet; trying again shortly.'); setTimeout(loadApi, 5000); };
+  document.head.append(s);
+}
+function setPlaying(v) { playing = v; document.body.classList.toggle('playing', v); $('pp').textContent = v ? 'Pause' : 'Play'; }
+function setVol() { A.volume = (ducked ? Math.min(12, S.vol) : S.vol) / 100; if (ready) { P.unMute(); P.setVolume(ducked ? Math.min(12, S.vol) : S.vol); } }
+function duck(v) { ducked = v; setVol(); }
+function inList() { // position inside a whole-playlist item
+  const it = curItem(); if (!it || onFile || it.kind !== 'list') return null;
+  const l = P.getPlaylist() || [], i = P.getPlaylistIndex(); return { more: i >= 0 && i < l.length - 1, less: i > 0 };
+}
+function onState(e) {
+  if (onFile) return;
+  if (e.data === 3 && !online()) { offlineSwitch(); return; }
+  if (e.data === 1) {
+    fails = 0; setPlaying(true); const it = curItem(), t = P.getVideoData && P.getVideoData().title;
+    if (it) { it.bad = ''; if (t && it.kind === 'video') it.title = t; save(); render(); }
+    $('head').textContent = t || 'Playing';
+  } else if (e.data === 2) setPlaying(false);
+  else if (e.data === 0) { const l = inList(); if (!(l && l.more)) { setPlaying(false); step(1); } }
+}
+function onErr(e) {
+  const it = curItem(); if (!it || onFile) return;
+  if (!online()) { offlineSwitch(); return; }
+  if (e.data === 153) { say('YouTube refused the player (error 153). Open SayPlay from its Desktop icon.'); return; }
+  const l = inList(); if (l && l.more) { P.nextVideo(); return; }
+  it.bad = [101, 150].includes(e.data) ? 'The owner only allows this on YouTube itself' : e.data === 100 ? 'Removed or private' : 'YouTube could not play this';
+  save(); render(); setPlaying(false); loaded = false;
+  if (++fails >= S.items.length) { fails = 0; say('None of these links can be played here. Try different ones.'); return; }
+  say('Skipped a link that cannot be played here.'); step(1);
+}
+async function playFile(it) {
+  let f; try { f = await store('readonly', o => o.get(it.file)); } catch {}
+  if (S.cur !== it.id) return; // another song was chosen meanwhile
+  if (!f) { it.bad = 'The saved file is missing. Add it again.'; it.file = ''; save(); render(); step(1); return; }
+  if (ready) P.pauseVideo();
+  onFile = true; loaded = true; setVol(); URL.revokeObjectURL(blobUrl);
+  A.src = blobUrl = URL.createObjectURL(f); it.bad = ''; $('head').textContent = nameOf(it);
+  try { await A.play(); } catch (e) { if (e.name === 'NotAllowedError') say('The browser blocked the sound. Press Play once, then voice will work.'); }
+}
+A.onplay = () => { fails = 0; setPlaying(true); };
+A.onpause = () => { if (onFile) setPlaying(false); };
+A.onended = () => step(1);
+A.onerror = () => {
+  const it = curItem(); if (!onFile || !it) return;
+  it.bad = 'This file could not be played'; save(); render(); setPlaying(false); loaded = false;
+  if (++fails >= S.items.length) { fails = 0; say('None of these can be played.'); } else step(1);
+};
+function playItem(it) {
+  S.cur = it.id; save(); render();
+  if (it.kind === 'file' || (it.file && !online())) { playFile(it); return; }
+  if (!online()) { say('That song needs internet.'); return; }
+  A.pause(); onFile = false;
+  if (!ready) { wanted = true; say('Getting the player ready…'); return; }
+  loaded = true; setVol();
+  if (it.kind === 'list') P.loadPlaylist({ listType: 'playlist', list: it.ref }); else P.loadVideoById(it.ref);
+}
+const NOFILE = 'The internet is off and no music files are saved here. Use “Add music files” to add some.';
+function offlineSwitch() { // YouTube ran out of internet: carry on with saved music
+  if (onFile) return;
+  if (ready) P.pauseVideo(); setPlaying(false); loaded = false;
+  const it = curItem();
+  if (it && it.file) playItem(it); else if (S.items.some(canPlay)) { say('The internet is off. Playing your saved music.'); step(1); } else say(NOFILE);
+}
+function playMusic() {
+  if (!S.items.length) { say('Your playlist is empty. Paste a YouTube link first.'); return; }
+  if (playing) return;
+  const it = curItem();
+  if (loaded && it && (onFile || online())) { onFile ? A.play().catch(() => {}) : P.playVideo(); return; }
+  if (it && canPlay(it)) playItem(it); else if (S.items.some(canPlay)) S.shuffle ? playItem(pick()) : step(it ? 1 : 0); else say(NOFILE);
+}
+function pausePlay() { wanted = false; A.pause(); if (ready && loaded && !onFile) P.pauseVideo(); setPlaying(false); }
+function pick() { const all = S.items.filter(canPlay), o = all.filter(i => i.id !== S.cur); return o.length ? o[Math.floor(Math.random() * o.length)] : all[0]; }
+function step(d) { // skips what needs internet when it is off; after the last song it goes back to the first
+  if (!S.items.some(canPlay)) { say(NOFILE); return; }
+  if (S.shuffle && d > 0) { playItem(pick()); return; }
+  const n = S.items.length, k = d < 0 ? -1 : 1; let i = S.items.findIndex(x => x.id === S.cur);
+  i = i < 0 ? 0 : (i + d + n) % n;
+  while (!canPlay(S.items[i])) i = (i + k + n) % n;
+  playItem(S.items[i]);
+}
+function skip(d) { const l = loaded && ready ? inList() : null; if (l && (d > 0 ? l.more : l.less)) d > 0 ? P.nextVideo() : P.previousVideo(); else step(d); }
+function volume(v) { S.vol = Math.max(0, Math.min(100, v)); $('vol').value = S.vol; save(); setVol(); }
+function shuffle(v) { S.shuffle = v; $('shuf').classList.toggle('on', v); $('shuf').setAttribute('aria-pressed', v); save(); }
+
+/* ---------- voice ---------- */
+const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+// loose = the mic was tapped and the sentence is finished, so short commands and song names count too
+function command(text, loose) {
+  const t = ' ' + text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  const M = '( the| my| this| some)* ?(music|playlist|songs?|track)\\b', has = r => new RegExp(r).test(t);
+  if (has('\\b(stop|pause)' + M)) return ['Stopped', pausePlay];
+  if (has('\\b(next|skip)' + M)) return ['Next song', () => skip(1)];
+  if (has('\\b(previous|last)' + M)) return ['Previous song', () => skip(-1)];
+  if (has('\\bshuffle' + M)) return ['Shuffling', () => { shuffle(true); step(1); }];
+  const n = t.match(/\bplay (?:song |track )?number (\w+)\b/);
+  if (n) { const it = S.items[(NUM[n[1]] || +n[1]) - 1]; if (it) return ['Playing number ' + n[1], () => playItem(it)]; }
+  if (has('\\b(play|start|resume)' + M)) return ['Playing your music', playMusic];
+  if (has('\\bvolume up\\b')) return ['Louder', () => volume(S.vol + 20)];
+  if (has('\\bvolume down\\b')) return ['Quieter', () => volume(S.vol - 20)];
+  const w = t.trim();
+  if (!loose) return bare(w);
+  if (/^(stop|pause)( it)?$/.test(w)) return ['Stopped', pausePlay];
+  if (/^(next|skip)$/.test(w)) return ['Next song', () => skip(1)];
+  if (/^(previous|back|go back)$/.test(w)) return ['Previous song', () => skip(-1)];
+  if (/^louder$/.test(w)) return ['Louder', () => volume(S.vol + 20)];
+  if (/^(quieter|softer)$/.test(w)) return ['Quieter', () => volume(S.vol - 20)];
+  if (/^(play|resume)( it)?$/.test(w)) return ['Playing your music', playMusic];
+  const q = w.match(/^play (.+)$/);
+  if (q) {
+    const ws = q[1].split(' ').filter(x => x.length > 2);
+    const best = S.items.map(i => [ws.filter(x => (i.title || '').toLowerCase().includes(x)).length, i]).sort((a, b) => b[0] - a[0])[0];
+    if (best && ws.length && best[0] >= Math.ceil(ws.length / 2)) return ['Playing ' + best[1].title, () => playItem(best[1])];
+  }
+  return null;
+}
+// hands-free: one-word commands count only when they are the whole phrase, so lyrics rarely trigger them
+function bare(w) {
+  if (playing && /^((please|ok|okay|hey) )?(stop|pause)( (it|now|please|playing))?$/.test(w)) return ['Stopped. Say “play” to carry on', pausePlay, true];
+  if (playing && /^(next|skip)$/.test(w)) return ['Next song', () => skip(1), true];
+  if (!playing && /^(play|resume|continue)$/.test(w)) return ['Playing your music', playMusic, true];
+  return null;
+}
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+/* Echo-cancelled microphone, so the app hears you over its own music. */
+let mic = null, localVoice = false;
+async function openMic() {
+  if (mic || !navigator.mediaDevices) return;
+  try { mic = (await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })).getAudioTracks()[0]; } catch {}
+}
+function closeMic() { if (mic) mic.stop(); mic = null; }
+/* Voice pack that understands commands without internet, where the browser offers one. */
+const PACK = { langs: ['en-US'], processLocally: true };
+async function checkVoice() {
+  if (!SR || !SR.available) return;
+  try { const a = await SR.available(PACK); localVoice = a === 'available'; $('pack').hidden = localVoice || a === 'unavailable'; } catch {}
+}
+async function getVoice() {
+  $('pack').disabled = true; say('Downloading the offline voice pack…'); let ok = false;
+  try { ok = await SR.install(PACK); } catch {}
+  $('pack').disabled = false; say(ok ? 'Done. Voice now works without internet too.' : 'The voice pack did not download. Try again later.'); checkVoice();
+}
+let rec = null, tapped = false, tapTimer, retry = 300;
+function endTap() { tapped = false; clearTimeout(tapTimer); duck(false); document.body.classList.toggle('listening', !!rec && S.hands); }
+function listen() {
+  if (rec) return;
+  const r = rec = new SR(); let done = false, heard = '', err = '', wait;
+  const go = c => { if (done) return; done = true; clearTimeout(wait); r.abort(); endTap(); say(c[0] + '.'); c[1](); };
+  r.lang = S.lang; r.interimResults = true; r.maxAlternatives = 5; r.continuous = S.hands;
+  r.onstart = () => { document.body.classList.add('listening'); if (tapped) say('Listening…'); };
+  r.onresult = e => {
+    if (done) return; retry = 300; clearTimeout(wait);
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const res = e.results[i]; heard = res[0].transcript.trim();
+      for (let a = 0; a < res.length; a++) {
+        const c = command(res[a].transcript, tapped && res.isFinal);
+        if (!c) continue;
+        // a bare word might be the start of a longer phrase, so give it a moment
+        if (c[2] && !res.isFinal) { wait = setTimeout(go, 450, c); break; }
+        go(c); return;
+      }
+      if (tapped) say(res.isFinal ? `I heard “${heard}”. Try “Play music”.` : heard);
+      if (tapped && res.isFinal && S.hands) endTap();
+    }
+  };
+  r.onerror = e => { err = e.error; };
+  r.onend = () => {
+    if (rec === r) rec = null; clearTimeout(wait);
+    const was = tapped;
+    if (err === 'not-allowed' || err === 'service-not-allowed') { hands(false); say('The microphone is blocked. Allow it with the icon in the window’s title bar, and check Windows Settings, Privacy, Microphone.'); }
+    else if (err === 'audio-capture') { hands(false); say('No microphone found on this laptop.'); }
+    else if (err === 'language-not-supported' && S.lang !== 'en-US') { S.lang = $('lang').value = 'en-US'; save(); listen(); return; }
+    else if (err === 'network') { retry = Math.min(retry * 2, 15000); if (was) say(localVoice ? 'Voice did not start. Tap again.' : 'Voice needs internet here. Use the Play button, or press Space.'); }
+    else if (was && !done && !heard) { mic = null; say('I did not hear anything. Tap and say “Play music”.'); }
+    if (!S.hands || was) endTap();
+    if (S.hands) setTimeout(() => { if (S.hands) listen(); }, retry);
+    else document.body.classList.remove('listening');
+  };
+  r.lang = localVoice && !online() ? 'en-US' : S.lang;
+  if (localVoice && !online()) r.processLocally = true;
+  try { if (S.hands && mic && mic.readyState === 'live') r.start(mic); else r.start(); } catch { mic = null; try { r.start(); } catch { rec = null; endTap(); } }
+}
+function tap() {
+  if (!SR) { say('Voice needs Google Chrome or Microsoft Edge.'); return; }
+  if (rec && tapped) { rec.abort(); endTap(); say('Tap, then say “Play music”.'); return; }
+  if (!S.auto) { S.auto = true; S.hands = $('hf').checked = true; save(); openMic(); } // from the first tap on, “stop” needs no tap
+  tapped = true; duck(true); say('Listening…'); clearTimeout(tapTimer);
+  if (S.hands) tapTimer = setTimeout(endTap, 8000);
+  listen();
+}
+async function hands(v) { S.hands = $('hf').checked = v; S.auto = true; save(); if (v) await openMic(); else closeMic(); if (rec) rec.abort(); else if (v && SR) listen(); if (v) say('Listening all the time. Just say “play music”, “stop” or “pause”.'); }
+
+/* ---------- wiring ---------- */
+$('mic').onclick = tap; $('add').onclick = addLinks;
+$('pp').onclick = () => playing ? pausePlay() : playMusic();
+$('next').onclick = () => skip(1); $('prev').onclick = () => skip(-1);
+$('shuf').onclick = () => shuffle(!S.shuffle);
+$('vol').oninput = e => volume(+e.target.value);
+$('hf').onchange = e => hands(e.target.checked);
+$('lang').onchange = e => { S.lang = e.target.value; save(); if (rec) rec.abort(); };
+document.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) tap(); });
+$('vol').value = S.vol; $('lang').value = S.lang; $('hf').checked = S.hands; shuffle(S.shuffle);
+$('file').onchange = e => { if (chosen && e.target.files.length) chosen([...e.target.files]); };
+$('addf').onclick = () => choose(addFiles, true); $('pack').onclick = getVoice;
+document.addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|TEXTAREA|SELECT|BUTTON/.test(e.target.tagName)) { e.preventDefault(); $('pp').click(); } });
+const net = () => { $('net').hidden = online(); render(); };
+addEventListener('online', net); addEventListener('offline', net);
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+net(); checkVoice(); loadApi(); S.items.filter(i => !i.title).forEach(fetchTitle);
+if (S.hands && SR) openMic().then(() => listen());
