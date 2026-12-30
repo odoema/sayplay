@@ -28,7 +28,7 @@ input[type=range]{accent-color:var(--ink)}select{background:transparent;border:2
 .side{padding:28px;display:flex;flex-direction:column;gap:16px}
 h2{margin:0;font-size:20px}#screen{width:100%;aspect-ratio:16/9;max-height:300px;min-height:200px;background:var(--ink)}#screen iframe{width:100%;height:100%;display:block;border:0}
 textarea{width:100%;height:76px;padding:10px;border:2px solid var(--ink);border-radius:8px;background:#fff;resize:vertical}
-.add{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:flex-start}#msg{flex:1 1 200px}#ear{margin:0;font-size:14px;min-height:20px}#meter{display:grid;gap:8px;width:min(360px,100%)}#meter meter{width:100%;height:22px}#meter select{width:100%}#net{margin:0;padding:10px 14px;background:var(--ink);color:#fff;border-radius:8px}#msg{margin:0;font-size:14px}
+.add{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:flex-start}#msg{flex:1 1 200px}#meant:empty{display:none}#ear{margin:0;font-size:14px;min-height:20px}#meter{display:grid;gap:8px;width:min(360px,100%)}#meter meter{width:100%;height:22px}#meter select{width:100%}#net{margin:0;padding:10px 14px;background:var(--ink);color:#fff;border-radius:8px}#msg{margin:0;font-size:14px}
 ol{list-style:none;margin:0;padding:0}li{display:flex;align-items:center;gap:4px;border-top:1px solid var(--line);padding:4px 0}
 li.now{background:var(--sun)}li .t{flex:1;text-align:left;border:0;background:none;min-height:44px;padding:4px 8px;overflow-wrap:anywhere}
 li.now .t{font-weight:700}li.bad .t{color:#8a2415}li .t small{display:block;font-weight:400}
@@ -41,13 +41,14 @@ li input{flex:1;height:44px;padding:0 8px;border:2px solid var(--ink);border-rad
 <button id="mic" aria-label="Tap to speak"><span class="shine"></span><span class="label"><svg viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11" rx="3" fill="#fff"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg></span></button>
 <h1 id="head">Tap, then say “Play music”</h1>
 <p id="say" role="status">You can also say “stop”, “pause”, “next song”, “previous song”, “louder”, “quieter” or “play” and a song name.</p>
+<div class="ctl" id="meant"></div>
 <div class="ctl"><button class="b" id="prev">Previous</button><button class="b main" id="pp">Play</button><button class="b" id="next">Next</button><button class="b" id="shuf" aria-pressed="false">Shuffle</button></div>
 <div class="opt"><label>Volume <input type="range" id="vol" min="0" max="100"></label><label><input type="checkbox" id="hf"> Keep listening</label>
 <label>Accent <select id="lang"><option value="en-KE">East Africa</option><option value="en-GB">UK</option><option value="en-US">US</option><option value="en-NG">Nigeria</option></select></label></div>
 <p id="ear"></p>
-<div class="ctl"><button class="b" id="test">Check microphone</button><button class="b" id="pack" hidden>Get offline voice</button></div>
+<div class="ctl"><button class="b" id="teach">Teach it my voice</button><button class="b" id="test">Check microphone</button><button class="b" id="pack" hidden>Get offline voice</button></div>
 <div id="meter" hidden><meter id="level" min="0" max="1" aria-label="Microphone level"></meter><label>Microphone <select id="dev"></select></label></div>
-<small>Version 3</small>
+<small>Version 4</small>
 </section>
 <main class="side">
 <p id="net" hidden>The internet is off. Playing only the music saved on this device.</p>

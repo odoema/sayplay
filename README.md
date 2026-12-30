@@ -20,6 +20,13 @@ Say "Play music" and your playlist plays. Paste YouTube links, add music files y
 
 The first microphone tap turns on **Keep listening**, so later commands need no tap.
 
+## If it mishears you
+
+- **Teach it my voice** has you say each command twice and remembers how the speech service writes it.
+- After a tap, if a command is not understood, press the button for what you meant. SayPlay remembers that too.
+- While a song plays, the music dips when you start speaking.
+- **Check microphone** shows which microphone is in use and how well it hears you.
+
 ## Without internet
 
 YouTube links need internet: SayPlay plays them in YouTube's own player and does not download them. Music files you add are kept in your browser on your device and play offline. Use **Offline** beside a YouTube link to choose your own file for that song; SayPlay switches to it when the internet drops.

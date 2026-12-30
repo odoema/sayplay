@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const KEY = 'sayplay';
-let S = { items: [], cur: null, vol: 80, shuffle: false, hands: false, lang: 'en-KE' };
+let S = { items: [], cur: null, vol: 80, shuffle: false, hands: false, lang: 'en-KE', learn: {} };
 try { Object.assign(S, JSON.parse(localStorage.getItem(KEY)) || {}); } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch { $('msg').textContent = 'Could not save your playlist on this laptop.'; } };
 const say = t => { $('say').textContent = t; };
@@ -241,14 +241,10 @@ function command(text, loose) {
   if (has('\\b(play|start|resume)' + M)) return ['Playing your music', playMusic];
   if (has('\\bvolume up\\b')) return ['Louder', () => volume(S.vol + 20)];
   if (has('\\bvolume down\\b')) return ['Quieter', () => volume(S.vol - 20)];
-  const w = t.trim();
+  const w = t.trim(), known = own(w, loose);
+  if (known) return known;
   if (!loose) return bare(w);
-  if (/^(stop|pause)( it)?$/.test(w)) return ['Stopped', pausePlay];
-  if (/^(next|skip)$/.test(w)) return ['Next song', () => skip(1)];
-  if (/^(previous|back|go back)$/.test(w)) return ['Previous song', () => skip(-1)];
-  if (/^louder$/.test(w)) return ['Louder', () => volume(S.vol + 20)];
-  if (/^(quieter|softer)$/.test(w)) return ['Quieter', () => volume(S.vol - 20)];
-  if (/^(play|resume)( it)?$/.test(w)) return ['Playing your music', playMusic];
+  for (const k in WORDS) if (WORDS[k].includes(w)) return act(k);
   const q = w.match(/^play (.+)$/);
   if (q) {
     const ws = q[1].split(' ').filter(x => x.length > 2);
@@ -257,13 +253,54 @@ function command(text, loose) {
   }
   return null;
 }
-// hands-free: one-word commands count only when they are the whole phrase, so lyrics rarely trigger them
+const ACT = {
+  play: ['Playing your music', playMusic], stop: ['Stopped. Say “play” to carry on', pausePlay],
+  next: ['Next song', () => skip(1)], prev: ['Previous song', () => skip(-1)],
+  up: ['Louder', () => volume(S.vol + 20)], down: ['Quieter', () => volume(S.vol - 20)]
+};
+const act = (k, brief) => [...ACT[k], brief];
+// what each command sounds like to the speech service, common mishearings included
+const WORDS = {
+  stop: ['pause', 'stop', 'paws', 'pose', 'pours', 'pulse', 'pauls', 'paused', 'stopped', 'pause it', 'stop it', 'stop playing', 'pause now', 'stop now', 'please stop', 'please pause', 'okay stop', 'okay pause', 'ok stop', 'ok pause', 'pause pause', 'stop stop', 'pause please', 'stop please'],
+  next: ['next', 'skip', 'nest', 'necks', 'next one', 'skip it', 'skip this', 'next next', 'next please'],
+  prev: ['previous', 'go back', 'previous one', 'last one', 'play previous'],
+  up: ['louder', 'volume up', 'turn it up', 'turn up', 'increase volume', 'increase the volume', 'raise the volume', 'louder please'],
+  down: ['quieter', 'softer', 'lower', 'volume down', 'turn it down', 'turn down', 'reduce volume', 'reduce the volume', 'lower the volume', 'quieter please'],
+  play: ['play', 'resume', 'continue', 'played', 'play it', 'play now', 'please play', 'play play', 'carry on', 'play please']
+};
+const plain = x => x.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, ' ').replace(/\s+/g, ' ').trim();
+const isBusy = () => playing || wanted || (ready && loaded && !onFile && P.getPlayerState && P.getPlayerState() === 3); // 3 = still loading
+const fits = k => k === 'play' ? !isBusy() : k === 'stop' ? isBusy() : k === 'next' || k === 'prev' ? playing : true;
+// words SayPlay was taught for this person's voice
+function own(w, loose) { const k = Object.hasOwn(S.learn, w) && S.learn[w]; return k && ACT[k] && (loose || fits(k)) ? act(k, true) : null; }
+// hands-free: a short command must be the whole phrase, or a clear “pause” or “stop” at the end of what was heard
 function bare(w) {
-  const busy = playing || wanted || (ready && loaded && !onFile && P.getPlayerState && P.getPlayerState() === 3); // 3 = still loading
-  if (busy && /^((please|ok|okay|hey) )?(stop|pause)( (it|now|please|playing))?$/.test(w)) return ['Stopped. Say “play” to carry on', pausePlay, true];
-  if (playing && /^(next|skip)$/.test(w)) return ['Next song', () => skip(1), true];
-  if (!busy && /^(play|resume|continue)$/.test(w)) return ['Playing your music', playMusic, true];
+  for (const k in WORDS) if (WORDS[k].includes(w)) return fits(k) ? act(k, true) : null;
+  const m = w.match(/^(.*) (pause|stop)$/);
+  if (m && isBusy() && !/\b(dont|don t|never|cant|can t|wont|won t|not|didnt|didn t|non|to)$/.test(m[1]) && (m[2] === 'pause' || m[1].split(' ').length < 4)) return act('stop', true);
   return null;
+}
+// after a tap, the closest command wins if it is close enough and clearly ahead of the others
+function near(alts) {
+  const dist = (a, b) => { let p = [...b].map((_, i) => i + 1); p.unshift(0);
+    for (let i = 1; i <= a.length; i++) { const c = [i]; for (let j = 1; j <= b.length; j++) c[j] = Math.min(c[j - 1] + 1, p[j] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); p = c; } return p[b.length]; };
+  const best = {};
+  for (const x of alts.map(plain)) if (x.length > 3) for (const k in WORDS)
+    for (const v of [...WORDS[k], ...{ play: ['play music', 'play my music'], stop: ['stop music', 'pause music', 'stop the music'], next: ['next song'], prev: ['previous song'] }[k] || []])
+      best[k] = Math.max(best[k] || 0, 1 - dist(x, v) / Math.max(x.length, v.length));
+  const [a, b] = Object.entries(best).sort((x, y) => y[1] - x[1]);
+  return a && a[1] >= 0.66 && a[1] - b[1] >= 0.12 ? act(a[0]) : null;
+}
+function learn(text, k) {
+  const w = plain(text); if (!w || w.split(' ').length > 3) return false;
+  const c = command(w, true); if (c && c[0] !== ACT[k][0]) return false; // already means something else
+  if (c && WORDS[k].includes(w)) return false;
+  S.learn[w] = k; save(); return true;
+}
+function askMeant(text) { // one press teaches SayPlay what it misheard
+  if (plain(text).split(' ').length > 3) return;
+  $('meant').replaceChildren(...[['play', 'Play'], ['stop', 'Pause'], ['next', 'Next'], ['prev', 'Previous'], ['up', 'Louder'], ['down', 'Quieter']].map(([k, n]) =>
+    el('button', 'b', n, () => { learn(text, k); $('meant').replaceChildren(); say(`Got it. “${text}” now means ${n.toLowerCase()}.`); ACT[k][1](); })));
 }
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let localVoice = false;
@@ -279,7 +316,7 @@ async function openMic() {
   } catch (e) { mic = null; if (S.device && e.name !== 'NotAllowedError') { S.device = ''; save(); } }
   return mic;
 }
-function closeMic() { if (mic) mic.stop(); mic = null; }
+function closeMic() { closeEars(); if (mic) mic.stop(); mic = null; }
 /* Voice pack that understands commands without internet, where the browser offers one. */
 const PACK = { langs: ['en-US'], processLocally: true };
 async function checkVoice() {
@@ -291,6 +328,31 @@ async function getVoice() {
   try { ok = await SR.install(PACK); } catch {}
   $('pack').disabled = false; say(ok ? 'Done. Voice now works without internet too.' : 'The voice pack did not download. Try again later.'); checkVoice();
 }
+const HINTS = ['pause', 'stop', 'play', 'play music', 'next', 'next song', 'previous song', 'louder', 'quieter'];
+let noHints = false;
+function hint(r) { // the on-device recogniser can be told which words to expect
+  if (noHints || !window.SpeechRecognitionPhrase) return;
+  try { r.phrases = HINTS.map(h => new SpeechRecognitionPhrase(h, 5)); } catch { noHints = true; }
+}
+/* Dips the music the moment someone speaks, so the command itself is heard. */
+let ears = null, base = 0.004, voiced = 0, dipEnd = 0, firm = 3, misses = 0;
+function loudness() { ears.an.getFloatTimeDomainData(ears.buf); let t = 0; for (const v of ears.buf) t += v * v; return Math.sqrt(t / ears.buf.length); }
+async function openEars() {
+  const t = await openMic(); if (!t || (ears && ears.t === t)) return;
+  closeEars(); const cx = new AudioContext(), an = cx.createAnalyser(); an.fftSize = 2048;
+  cx.createMediaStreamSource(new MediaStream([t])).connect(an); cx.resume().catch(() => {});
+  ears = { t, cx, an, buf: new Float32Array(2048), timer: setInterval(watch, 50) };
+}
+function closeEars() { if (ears) { clearInterval(ears.timer); ears.cx.close(); ears = null; } if (ducked) duck(false); }
+function watch() {
+  const l = loudness(), now = Date.now();
+  if (!playing) { voiced = 0; if (ducked) duck(false); return; }
+  const loud = l > Math.max(0.01, base * firm);
+  voiced = loud ? voiced + 1 : 0;
+  if (!loud) base += (l - base) * (l < base ? 0.1 : 0.02); else base += (l - base) * 0.004; // a long loud passage becomes the new normal
+  if (voiced >= 3) { if (!ducked) duck(true); dipEnd = now + 2500; }
+  else if (ducked && now > dipEnd) { duck(false); if (++misses > 2) { misses = 0; firm = Math.min(8, firm * 1.3); } } // the song itself set it off: be less jumpy
+}
 let rec = null, tapped = false, held = false, testing = false, retry = 300, stuck, again, trial = 0, swap = false;
 const LANGS = () => [...new Set([S.lang, 'en-US'])];
 const ways = () => LANGS().flatMap(l => S.device ? [['clean', l]] : [['plain', l], ['clean', l]]);
@@ -301,41 +363,44 @@ function release() { // the tap is over: let the music carry on
 async function listen() {
   if (rec || testing) return;
   clearTimeout(again);
-  const mine = tapped, w = ways(), off = localVoice && !online();
+  const mine = tapped, w = ways(), off = localVoice && (!online() || (!mine && swap)); // on-device also takes turns when nothing is heard
   // hands-free with music playing needs the cleaned-up microphone; otherwise use what worked last
   const [way, lang] = S.way && w.some(x => x.join() === S.way) && !trial ? S.way.split(',') : w[trial % w.length];
   const clean = way === 'clean' || (!mine && playing && !trial && !swap);
-  const r = rec = new SR(); let done = false, heard = '', err = '', sound = false, wait;
-  r.lang = off ? 'en-US' : lang; if (off) r.processLocally = true;
+  const r = rec = new SR(); let done = false, heard = '', err = '', sound = false, wait = null, last = -1;
+  const hush = () => { clearTimeout(wait); wait = null; };
+  r.lang = off ? 'en-US' : lang; if (off) { r.processLocally = true; hint(r); }
   r.interimResults = true; r.maxAlternatives = 5; r.continuous = !mine;
-  const go = c => {
-    if (done) return; done = true; clearTimeout(wait); r.abort(); say(c[0] + '.');
-    if (mine) { const h = held; tapped = held = false; c[1](); if (h && /^(Louder|Quieter)/.test(c[0])) playMusic(); } else c[1]();
+  const go = (c, i, final) => {
+    if (done) return; hush(); say(c[0] + '.'); $('meant').replaceChildren(); misses = 0; firm = Math.max(3, firm * 0.8); retry = 60;
+    if (mine) { done = true; r.abort(); const h = held; tapped = held = false; c[1](); if (h && /^(Louder|Quieter)/.test(c[0])) playMusic(); return; }
+    if (final && clean) last = i; else { done = true; r.abort(); } // keep the same session where possible: no deaf gap
+    if (ducked) duck(false); c[1]();
   };
   r.onstart = () => { lamp(); if (mine) say('Listening… say “Play music”.'); };
   r.onsoundstart = r.onspeechstart = () => { sound = true; };
   r.onresult = e => {
-    if (done) return; retry = 300; clearTimeout(wait);
-    if (!heard) { S.way = [clean ? 'clean' : 'plain', lang].join(); trial = 0; save(); }
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const res = e.results[i]; heard = res[0].transcript.trim() || heard;
-      for (let a = 0; a < res.length; a++) {
-        const c = command(res[a].transcript, mine && res.isFinal);
-        if (!c) continue;
-        // a bare word might be the start of a longer phrase, so give it a moment
-        if (c[2] && !res.isFinal) { wait = setTimeout(go, 450, c); break; }
-        go(c); return;
-      }
-      if (mine) say(res.isFinal ? `I heard “${heard}”. Try “Play music”.` : heard);
+    if (done) return; retry = 100;
+    if (!heard) { S.way = [way, lang].join(); trial = 0; save(); }
+    for (let i = Math.max(e.resultIndex, last + 1); i < e.results.length; i++) {
+      const res = e.results[i], alts = [...res].map(x => x.transcript.trim()).filter(Boolean); heard = alts[0] || heard;
+      let c = null;
+      for (const x of alts) if (c = command(x, mine && res.isFinal)) break;
+      if (!c && mine && res.isFinal) c = near(alts);
+      if (c && c[2] && !res.isFinal) { if (!wait) wait = setTimeout(go, 300, c, i, false); } // it might be the start of a longer phrase
+      else if (c) { go(c, i, res.isFinal); if (done) return; continue; }
+      else hush();
+      if (mine) { say(res.isFinal ? `I heard “${heard}”. What did you mean?` : heard); if (res.isFinal) askMeant(heard); }
       else $('ear').textContent = 'Heard: ' + heard.slice(-60);
     }
   };
   r.onerror = e => { err = e.error; };
   r.onend = () => {
     if (rec !== r) return;
-    rec = null; clearTimeout(wait); clearTimeout(stuck); lamp();
+    rec = null; hush(); clearTimeout(stuck); lamp();
     if (tapped && !mine) { listen(); return; } // a tap took over from hands-free listening
     let msg = '';
+    if (err === 'phrases-not-supported') noHints = true;
     if (err === 'not-allowed' || err === 'service-not-allowed') { off0(); msg = 'The microphone is blocked. Allow it with the icon in the window’s title bar, and check Windows Settings, Privacy, Microphone.'; }
     else if (err === 'audio-capture') { off0(); msg = 'No microphone was found. Press “Check microphone”.'; }
     else if (err === 'network') { retry = Math.min(retry * 2, 15000); if (mine) msg = localVoice ? 'Voice did not start. Tap again.' : 'The voice service could not be reached. Check your internet, or use the Play button.'; }
@@ -346,9 +411,11 @@ async function listen() {
     }
     if (mine && tapped) release();
     if (msg) say(msg);
+    if (!S.hands) closeMic();
     if (S.hands) again = setTimeout(() => { if (S.hands) listen(); }, retry);
   };
-  const t = clean ? await openMic() : (closeMic(), null);
+  if (S.hands) await openEars();
+  const t = clean ? await openMic() : null;
   if (rec !== r) return;
   if (tapped && !mine) { rec = null; listen(); return; }
   try { t ? r.start(t) : r.start(); } catch { rec = null; if (mine) { trial++; release(); say('Voice did not start. Tap again.'); } return; }
@@ -364,7 +431,7 @@ function tap() {
   if (testing) return;
   if (tapped) { release(); stopEar(); say('Tap, then say “Play music”.'); return; }
   if (!S.auto) { S.auto = true; S.hands = $('hf').checked = true; save(); } // from the first tap on, “stop” needs no tap
-  tapped = true; if (playing) { pausePlay(); held = true; } // silence, so you are heard over the music
+  $('meant').replaceChildren(); tapped = true; if (playing) { pausePlay(); held = true; } // silence, so you are heard over the music
   say('Listening…'); if (rec) stopEar(); else listen();
 }
 function hands(v) {
@@ -396,6 +463,34 @@ async function checkMic() {
   finally { closeMic(); testing = false; $('test').disabled = false; if (resume) playMusic(); if (S.hands) again = setTimeout(listen, 4000); }
 }
 
+/* Learns how this person's voice comes out of the speech service. */
+function hear() {
+  return new Promise(ok => {
+    const r = new SR(); let out = null, timer; const end = () => { clearTimeout(timer); ok(out); };
+    r.lang = (S.way || '').split(',')[1] || S.lang; r.maxAlternatives = 5; r.onresult = e => { out = [...e.results[0]].map(x => x.transcript); };
+    r.onend = end; timer = setTimeout(() => { try { r.abort(); } catch {} end(); }, 8000);
+    try { r.start(); } catch { end(); }
+  });
+}
+let teaching = false;
+async function teach() {
+  if (teaching) { teaching = false; return; }
+  if (testing || !SR) return;
+  if (tapped) release();
+  const resume = playing; testing = teaching = true; pausePlay(); stopEar(); closeMic(); $('meant').replaceChildren(); $('teach').textContent = 'Stop teaching';
+  await new Promise(r => setTimeout(r, 1000)); let ok = 0, n = 0, miss = 0;
+  for (const [k, word] of [['stop', 'Pause'], ['stop', 'Stop'], ['play', 'Play'], ['next', 'Next'], ['prev', 'Previous'], ['up', 'Louder'], ['down', 'Quieter']]) for (let turn = 1; turn <= 2 && teaching; turn++) {
+    say(`Say “${word}” (${turn} of 2)`); document.body.classList.add('listening');
+    const alts = await hear(); document.body.classList.remove('listening'); n++;
+    if (!alts) { if (++miss >= 3) { teaching = false; } continue; }
+    miss = 0; ok++; learn(alts[0], k); if (alts[1] && !command(alts[1], true)) learn(alts[1], k);
+    $('ear').textContent = 'Heard: ' + alts[0]; await new Promise(r => setTimeout(r, 400));
+  }
+  testing = teaching = false; $('teach').textContent = 'Teach it my voice';
+  say(miss >= 3 ? 'I could not hear you. Press “Check microphone” first.' : `Done. I heard ${ok} of ${n} and will remember how you say them.`);
+  if (resume) playMusic(); if (S.hands) again = setTimeout(listen, 1500);
+}
+
 /* ---------- wiring ---------- */
 $('mic').onclick = tap; $('add').onclick = addLinks;
 $('pp').onclick = () => playing ? pausePlay() : playMusic();
@@ -413,6 +508,6 @@ const net = () => { $('net').hidden = online(); render(); };
 addEventListener('online', net); addEventListener('offline', net);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 net(); checkVoice(); loadApi(); S.items.filter(i => !i.title).forEach(fetchTitle);
-$('test').onclick = checkMic;
+$('test').onclick = checkMic; $('teach').onclick = teach;
 $('dev').onchange = e => { S.device = e.target.value === 'default' ? '' : e.target.value; S.way = ''; trial = 0; save(); checkMic(); };
 if (S.hands && SR) listen();

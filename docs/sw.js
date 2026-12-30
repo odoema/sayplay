@@ -1,5 +1,5 @@
 // Keeps the app itself (never YouTube content) so it opens without internet.
-const NAME = 'sayplay-4', FILES = ['./', 'app.js', 'icon.png', 'manifest.webmanifest'];
+const NAME = 'sayplay-5', FILES = ['./', 'app.js', 'icon.png', 'manifest.webmanifest'];
 self.addEventListener('install', e => e.waitUntil(caches.open(NAME).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.startsWith('sayplay-') && n !== NAME).map(n => caches.delete(n)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', e => {
