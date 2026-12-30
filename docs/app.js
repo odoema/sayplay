@@ -266,11 +266,18 @@ function bare(w) {
   return null;
 }
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-/* Echo-cancelled microphone, so the app hears you over its own music. */
-let mic = null, localVoice = false;
+let localVoice = false;
+/* Two ways to listen: straight from the microphone, or through a cleaned-up microphone that removes the app's own music.
+   Laptops differ in which one works, so SayPlay tries each and remembers the one that heard you. */
+let mic = null;
 async function openMic() {
-  if (mic || !navigator.mediaDevices) return;
-  try { mic = (await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })).getAudioTracks()[0]; } catch {}
+  if (mic && mic.readyState === 'live') return mic;
+  try {
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (S.device) audio.deviceId = { exact: S.device };
+    mic = (await navigator.mediaDevices.getUserMedia({ audio })).getAudioTracks()[0];
+  } catch (e) { mic = null; if (S.device && e.name !== 'NotAllowedError') { S.device = ''; save(); } }
+  return mic;
 }
 function closeMic() { if (mic) mic.stop(); mic = null; }
 /* Voice pack that understands commands without internet, where the browser offers one. */
@@ -284,55 +291,110 @@ async function getVoice() {
   try { ok = await SR.install(PACK); } catch {}
   $('pack').disabled = false; say(ok ? 'Done. Voice now works without internet too.' : 'The voice pack did not download. Try again later.'); checkVoice();
 }
-let rec = null, tapped = false, tapTimer, retry = 300;
-function endTap() { tapped = false; clearTimeout(tapTimer); duck(false); document.body.classList.toggle('listening', !!rec && S.hands); }
-function listen() {
-  if (rec) return;
-  const r = rec = new SR(); let done = false, heard = '', err = '', wait;
-  const go = c => { if (done) return; done = true; clearTimeout(wait); r.abort(); endTap(); say(c[0] + '.'); c[1](); };
-  r.lang = S.lang; r.interimResults = true; r.maxAlternatives = 5; r.continuous = S.hands;
-  r.onstart = () => { document.body.classList.add('listening'); if (tapped) say('Listening…'); };
+let rec = null, tapped = false, held = false, testing = false, retry = 300, stuck, again, trial = 0, swap = false;
+const LANGS = () => [...new Set([S.lang, 'en-US'])];
+const ways = () => LANGS().flatMap(l => S.device ? [['clean', l]] : [['plain', l], ['clean', l]]);
+const lamp = () => document.body.classList.toggle('listening', !!rec);
+function release() { // the tap is over: let the music carry on
+  tapped = false; const h = held; held = false; if (h && !playing) playMusic();
+}
+async function listen() {
+  if (rec || testing) return;
+  clearTimeout(again);
+  const mine = tapped, w = ways(), off = localVoice && !online();
+  // hands-free with music playing needs the cleaned-up microphone; otherwise use what worked last
+  const [way, lang] = S.way && w.some(x => x.join() === S.way) && !trial ? S.way.split(',') : w[trial % w.length];
+  const clean = way === 'clean' || (!mine && playing && !trial && !swap);
+  const r = rec = new SR(); let done = false, heard = '', err = '', sound = false, wait;
+  r.lang = off ? 'en-US' : lang; if (off) r.processLocally = true;
+  r.interimResults = true; r.maxAlternatives = 5; r.continuous = !mine;
+  const go = c => {
+    if (done) return; done = true; clearTimeout(wait); r.abort(); say(c[0] + '.');
+    if (mine) { const h = held; tapped = held = false; c[1](); if (h && /^(Louder|Quieter)/.test(c[0])) playMusic(); } else c[1]();
+  };
+  r.onstart = () => { lamp(); if (mine) say('Listening… say “Play music”.'); };
+  r.onsoundstart = r.onspeechstart = () => { sound = true; };
   r.onresult = e => {
     if (done) return; retry = 300; clearTimeout(wait);
+    if (!heard) { S.way = [clean ? 'clean' : 'plain', lang].join(); trial = 0; save(); }
     for (let i = e.resultIndex; i < e.results.length; i++) {
-      const res = e.results[i]; heard = res[0].transcript.trim();
+      const res = e.results[i]; heard = res[0].transcript.trim() || heard;
       for (let a = 0; a < res.length; a++) {
-        const c = command(res[a].transcript, tapped && res.isFinal);
+        const c = command(res[a].transcript, mine && res.isFinal);
         if (!c) continue;
         // a bare word might be the start of a longer phrase, so give it a moment
         if (c[2] && !res.isFinal) { wait = setTimeout(go, 450, c); break; }
         go(c); return;
       }
-      if (tapped) say(res.isFinal ? `I heard “${heard}”. Try “Play music”.` : heard);
-      if (tapped && res.isFinal && S.hands) endTap();
+      if (mine) say(res.isFinal ? `I heard “${heard}”. Try “Play music”.` : heard);
+      else $('ear').textContent = 'Heard: ' + heard.slice(-60);
     }
   };
   r.onerror = e => { err = e.error; };
   r.onend = () => {
-    if (rec === r) rec = null; clearTimeout(wait);
-    const was = tapped;
-    if (err === 'not-allowed' || err === 'service-not-allowed') { hands(false); say('The microphone is blocked. Allow it with the icon in the window’s title bar, and check Windows Settings, Privacy, Microphone.'); }
-    else if (err === 'audio-capture') { hands(false); say('No microphone found on this laptop.'); }
-    else if (err === 'language-not-supported' && S.lang !== 'en-US') { S.lang = $('lang').value = 'en-US'; save(); listen(); return; }
-    else if (err === 'network') { retry = Math.min(retry * 2, 15000); if (was) say(localVoice ? 'Voice did not start. Tap again.' : 'Voice needs internet here. Use the Play button, or press Space.'); }
-    else if (was && !done && !heard) { mic = null; say('I did not hear anything. Tap and say “Play music”.'); }
-    if (!S.hands || was) endTap();
-    if (S.hands) setTimeout(() => { if (S.hands) listen(); }, retry);
-    else document.body.classList.remove('listening');
+    if (rec !== r) return;
+    rec = null; clearTimeout(wait); clearTimeout(stuck); lamp();
+    if (tapped && !mine) { listen(); return; } // a tap took over from hands-free listening
+    let msg = '';
+    if (err === 'not-allowed' || err === 'service-not-allowed') { off0(); msg = 'The microphone is blocked. Allow it with the icon in the window’s title bar, and check Windows Settings, Privacy, Microphone.'; }
+    else if (err === 'audio-capture') { off0(); msg = 'No microphone was found. Press “Check microphone”.'; }
+    else if (err === 'network') { retry = Math.min(retry * 2, 15000); if (mine) msg = localVoice ? 'Voice did not start. Tap again.' : 'The voice service could not be reached. Check your internet, or use the Play button.'; }
+    else if (!done && !heard && err !== 'aborted') {
+      if (mine) { trial++; msg = sound ? 'I heard a sound but no words. Tap again and speak a little louder.' : 'No sound reached me. Press “Check microphone” to see which microphone is in use.'; }
+      else if (playing) swap = !swap; // hands-free heard nothing over the music: try the other way next
+      else if (!S.way && err === 'language-not-supported') trial++;
+    }
+    if (mine && tapped) release();
+    if (msg) say(msg);
+    if (S.hands) again = setTimeout(() => { if (S.hands) listen(); }, retry);
   };
-  r.lang = localVoice && !online() ? 'en-US' : S.lang;
-  if (localVoice && !online()) r.processLocally = true;
-  try { if (S.hands && mic && mic.readyState === 'live') r.start(mic); else r.start(); } catch { mic = null; try { r.start(); } catch { rec = null; endTap(); } }
+  const t = clean ? await openMic() : (closeMic(), null);
+  if (rec !== r) return;
+  if (tapped && !mine) { rec = null; listen(); return; }
+  try { t ? r.start(t) : r.start(); } catch { rec = null; if (mine) { trial++; release(); say('Voice did not start. Tap again.'); } return; }
+  if (mine) stuck = setTimeout(() => { if (rec === r) r.stop(); }, 9000);
+}
+function off0() { S.hands = $('hf').checked = false; save(); closeMic(); }
+function stopEar() { // end the current session even if the browser never confirms it
+  const r = rec; if (!r) return; try { r.abort(); } catch {}
+  setTimeout(() => { if (rec === r) { rec = null; lamp(); if (tapped || S.hands) listen(); } }, 900);
 }
 function tap() {
   if (!SR) { say('Voice needs Google Chrome or Microsoft Edge.'); return; }
-  if (rec && tapped) { rec.abort(); endTap(); say('Tap, then say “Play music”.'); return; }
-  if (!S.auto) { S.auto = true; S.hands = $('hf').checked = true; save(); openMic(); } // from the first tap on, “stop” needs no tap
-  tapped = true; duck(true); say('Listening…'); clearTimeout(tapTimer);
-  if (S.hands) tapTimer = setTimeout(endTap, 8000);
-  listen();
+  if (testing) return;
+  if (tapped) { release(); stopEar(); say('Tap, then say “Play music”.'); return; }
+  if (!S.auto) { S.auto = true; S.hands = $('hf').checked = true; save(); } // from the first tap on, “stop” needs no tap
+  tapped = true; if (playing) { pausePlay(); held = true; } // silence, so you are heard over the music
+  say('Listening…'); if (rec) stopEar(); else listen();
 }
-async function hands(v) { S.hands = $('hf').checked = v; S.auto = true; save(); if (v) await openMic(); else closeMic(); if (rec) rec.abort(); else if (v && SR) listen(); if (v) say('Listening all the time. Just say “play music”, “stop” or “pause”.'); }
+function hands(v) {
+  S.hands = $('hf').checked = v; S.auto = true; save(); if (!SR) return;
+  if (v) { say('Listening all the time. Just say “play music”, “stop” or “pause”.'); listen(); } else { stopEar(); closeMic(); $('ear').textContent = ''; }
+}
+/* Shows how loudly the microphone hears you, and lets you pick another one. */
+async function checkMic() {
+  if (testing) return;
+  if (tapped) release();
+  const resume = playing; testing = true; pausePlay(); stopEar(); closeMic(); $('test').disabled = true; $('meter').hidden = false;
+  try {
+    const t = await openMic();
+    if (!t) { say('Windows did not let SayPlay use a microphone. Check Windows Settings, Privacy, Microphone.'); return; }
+    const used = t.getSettings().deviceId, list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId !== 'communications');
+    $('dev').replaceChildren(...list.map(d => { const o = el('option', '', d.label || 'Microphone'); o.value = d.deviceId; o.selected = d.deviceId === used; return o; }));
+    const cx = new AudioContext(), an = cx.createAnalyser(), buf = new Float32Array(an.fftSize); await cx.resume();
+    cx.createMediaStreamSource(new MediaStream([t])).connect(an);
+    let top = 0; const end = Date.now() + 6000; say('Say something now, and watch the bar move…');
+    while (Date.now() < end) {
+      an.getFloatTimeDomainData(buf); const l = Math.max(...buf.map(Math.abs)); top = Math.max(top, l);
+      $('level').value = Math.min(1, l * 3); await new Promise(r => setTimeout(r, 60));
+    }
+    cx.close(); $('level').value = 0;
+    say(t.muted || top < 0.004 ? `“${t.label}” is silent. Pick another microphone below, or unmute it in Windows Settings, Sound.`
+      : top < 0.04 ? `“${t.label}” hears you, but very faintly. Raise its volume in Windows Settings, Sound, or move closer.`
+      : `“${t.label}” hears you well. Tap the record and say “Play music”.`);
+  } catch (e) { say('The microphone check failed: ' + e.message); }
+  finally { closeMic(); testing = false; $('test').disabled = false; if (resume) playMusic(); if (S.hands) again = setTimeout(listen, 4000); }
+}
 
 /* ---------- wiring ---------- */
 $('mic').onclick = tap; $('add').onclick = addLinks;
@@ -341,7 +403,7 @@ $('next').onclick = () => skip(1); $('prev').onclick = () => skip(-1);
 $('shuf').onclick = () => shuffle(!S.shuffle);
 $('vol').oninput = e => volume(+e.target.value);
 $('hf').onchange = e => hands(e.target.checked);
-$('lang').onchange = e => { S.lang = e.target.value; save(); if (rec) rec.abort(); };
+$('lang').onchange = e => { S.lang = e.target.value; S.way = ''; trial = 0; save(); stopEar(); };
 document.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'm' && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) tap(); });
 $('vol').value = S.vol; $('lang').value = S.lang; $('hf').checked = S.hands; shuffle(S.shuffle);
 $('file').onchange = e => { if (chosen && e.target.files.length) chosen([...e.target.files]); };
@@ -351,4 +413,6 @@ const net = () => { $('net').hidden = online(); render(); };
 addEventListener('online', net); addEventListener('offline', net);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
 net(); checkVoice(); loadApi(); S.items.filter(i => !i.title).forEach(fetchTitle);
-if (S.hands && SR) openMic().then(() => listen());
+$('test').onclick = checkMic;
+$('dev').onchange = e => { S.device = e.target.value === 'default' ? '' : e.target.value; S.way = ''; trial = 0; save(); checkMic(); };
+if (S.hands && SR) listen();
